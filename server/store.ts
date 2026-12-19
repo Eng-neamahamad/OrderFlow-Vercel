@@ -266,14 +266,27 @@ function scheduleRemoteSync(): void {
   }, 250)
 }
 
+let activeMutations = 0
+
+export function beginMutation(): void {
+  activeMutations += 1
+}
+
+export function endMutation(): void {
+  if (activeMutations > 0) activeMutations -= 1
+}
+
 export async function refreshRemoteState(): Promise<void> {
   if (!isServerless || !remoteSyncReady) return
+  if (remoteDirty || activeMutations > 0) return
   const pool = getPgPool()
   if (!pool) return
   const res = await pool.query<{ data: DatabaseState }>(
     'SELECT data FROM orderflow_state WHERE id = $1 LIMIT 1',
     [REMOTE_STATE_ID],
   )
+  // Re-check after await in case a mutation started while querying Postgres
+  if (remoteDirty || activeMutations > 0) return
   const parsed = res.rows[0]?.data
   if (parsed && Array.isArray(parsed.users) && Array.isArray(parsed.stores)) {
     Object.assign(db, parsed)
