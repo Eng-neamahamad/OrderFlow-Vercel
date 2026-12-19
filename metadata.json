@@ -1,0 +1,6 @@
+{
+  "name": "OrderFlow",
+  "description": "منصة ذكية لإدارة المتاجر والطلبات عبر المحادثة (لوحة المتجر ومحاكي الشات)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
