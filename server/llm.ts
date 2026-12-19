@@ -55,7 +55,8 @@ async function callOpenAiCompatible(params: {
   }
   const baseUrl = (process.env.LLM_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '')
   const model = process.env.OPENAI_MODEL || 'nvidia/nemotron-3.5-super-vl:free'
-  const timeoutMs = Math.max(10_000, Number(process.env.LLM_TIMEOUT_SECONDS || 45) * 1000)
+  const configuredMs = Math.max(5_000, Number(process.env.LLM_TIMEOUT_SECONDS || 45) * 1000)
+  const timeoutMs = process.env.VERCEL ? Math.min(configuredMs, 15_000) : configuredMs
 
   const sys = params.expectJson
     ? `${params.systemInstruction}\n\nمهم جداً: أعد JSON صالح فقط بدون أي نص أو شرح خارجه.`
