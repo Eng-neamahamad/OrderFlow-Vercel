@@ -11,6 +11,7 @@ import { answerDashboardAssistant, parseOwnerStockCommand } from './server/llm.t
 import {
   ALLOWED_NEXT,
   applyImportPlan,
+  beginMutation,
   buildVariantName,
   computeForecast,
   computeLowStock,
@@ -18,6 +19,7 @@ import {
   computeStockByProduct,
   db,
   emptyBotState,
+  endMutation,
   flushRemoteSync,
   formatMoney,
   getOfferStatus,
@@ -280,6 +282,17 @@ export function createApp(options?: { startPolling?: boolean }) {
       console.warn('[OrderFlow] Serverless DB refresh warning:', err instanceof Error ? err.message : err)
     }
 
+    const isMutation = _req.method !== 'GET' && _req.method !== 'HEAD' && _req.method !== 'OPTIONS'
+    let released = false
+    const releaseMutation = () => {
+      if (isMutation && !released) {
+        released = true
+        endMutation()
+      }
+    }
+    if (isMutation) beginMutation()
+    res.on('close', releaseMutation)
+
     const origEnd = res.end.bind(res) as (...args: unknown[]) => Response
     let ended = false
     res.end = ((...args: unknown[]) => {
@@ -289,10 +302,12 @@ export function createApp(options?: { startPolling?: boolean }) {
         flushRemoteSync()
           .catch(() => undefined)
           .finally(() => {
+            releaseMutation()
             origEnd(...args)
           })
         return res
       }
+      releaseMutation()
       return origEnd(...args)
     }) as typeof res.end
 
@@ -1070,7 +1085,7 @@ export function createApp(options?: { startPolling?: boolean }) {
     ) {
       try {
         const version = process.env.WHATSAPP_GRAPH_VERSION || 'v25.0'
-        await fetch(
+        const waResp = await fetch(
           `https://graph.facebook.com/${version}/${encodeURIComponent(ch.whatsapp_phone_number_id)}/messages`,
           {
             method: 'POST',
@@ -1086,8 +1101,11 @@ export function createApp(options?: { startPolling?: boolean }) {
             }),
           },
         )
-      } catch {
-        // Ignore transient Graph API delivery failure
+        if (!waResp.ok) {
+          console.warn('[OrderFlow] WhatsApp outbound error:', waResp.status, await waResp.text().catch(() => ''))
+        }
+      } catch (err) {
+        console.warn('[OrderFlow] WhatsApp outbound exception:', err instanceof Error ? err.message : err)
       }
       return
     }
@@ -1673,6 +1691,7 @@ export function createApp(options?: { startPolling?: boolean }) {
     })
     conv.last_message_at = now
     saveState()
+    if (isServerless) await flushRemoteSync()
 
     const reply = await handleInboundCustomerMessage(store, conv, customer, inboundText)
     if (reply) {
@@ -1688,6 +1707,7 @@ export function createApp(options?: { startPolling?: boolean }) {
       })
       conv.last_message_at = replyNow
       saveState()
+      if (isServerless) await flushRemoteSync()
       await sendChannelOutbound(store.id, conv, reply.text, reply.buttons)
     }
   }
@@ -1951,7 +1971,7 @@ export function createApp(options?: { startPolling?: boolean }) {
   })
 
   app.post('/webhooks/whatsapp', async (req, res) => {
-    const appSecret = process.env.WHATSAPP_APP_SECRET
+    const appSecret = (process.env.WHATSAPP_APP_SECRET || '').trim()
     const sigHeader = req.get('x-hub-signature-256')
     if (appSecret && sigHeader) {
       const rawBody = (req as Request & { rawBody?: Buffer }).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}))
@@ -2050,6 +2070,7 @@ export function createApp(options?: { startPolling?: boolean }) {
           })
           conv.last_message_at = now
           saveState()
+          if (isServerless) await flushRemoteSync()
 
           const reply = await handleInboundCustomerMessage(store, conv, customer, text)
           if (reply) {
@@ -2065,11 +2086,12 @@ export function createApp(options?: { startPolling?: boolean }) {
             })
             conv.last_message_at = replyNow
             saveState()
+            if (isServerless) await flushRemoteSync()
 
             if (ch.whatsapp_access_token) {
               try {
                 const version = process.env.WHATSAPP_GRAPH_VERSION || 'v25.0'
-                await fetch(`https://graph.facebook.com/${version}/${encodeURIComponent(phoneNumberId)}/messages`, {
+                const waResp = await fetch(`https://graph.facebook.com/${version}/${encodeURIComponent(phoneNumberId)}/messages`, {
                   method: 'POST',
                   headers: {
                     Authorization: `Bearer ${ch.whatsapp_access_token}`,
@@ -2082,8 +2104,11 @@ export function createApp(options?: { startPolling?: boolean }) {
                     text: { body: reply.text },
                   }),
                 })
-              } catch {
-                // Ignore transient Graph API delivery failure
+                if (!waResp.ok) {
+                  console.warn('[OrderFlow] WhatsApp reply error:', waResp.status, await waResp.text().catch(() => ''))
+                }
+              } catch (err) {
+                console.warn('[OrderFlow] WhatsApp reply exception:', err instanceof Error ? err.message : err)
               }
             }
           }
